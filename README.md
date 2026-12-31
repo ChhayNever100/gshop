@@ -1,16 +1,97 @@
-# React + Vite
+# GAMEZONE Store
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A gaming gear storefront with a React (Vite + Tailwind) frontend and an
+Express + PostgreSQL backend. The visual theme stays black, purple, and blue.
 
-Currently, two official plugins are available:
+## Layout
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```
+/                     Storefront (products, cart, checkout, wishlist, comparison)
+/admin                Administrator login and dashboard
+backend/              Express API
+backend/routes/       API route modules (products, auth, orders, discounts,
+                      wishlist, customers, payments)
+backend/tests/        Integration smoke tests against the real database
+```
 
-## React Compiler
+## Running locally
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Frontend (http://localhost:5173):
 
-## Expanding the ESLint configuration
+```
+npm install
+npm run dev
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Backend (http://localhost:5000):
+
+```
+cd backend
+npm install
+cp .env.example .env    # then fill in real values
+npm run dev
+```
+
+On boot the backend applies additive, idempotent database migrations
+(`backend/upgrade-database.js`) and seeds the catalog
+(`backend/seed-products.js`) before accepting requests.
+
+## Environment variables (backend/.env)
+
+- `DATABASE_URL` - PostgreSQL connection string (required).
+- `JWT_SECRET` - session signing secret, at least 32 characters (required).
+- `FRONTEND_URL` - allowed CORS origin(s), comma separated.
+- `LOCAL_ADMIN_BYPASS` - keep `false`; ignored in production.
+- `STRIPE_SECRET_KEY` - enables hosted card checkout when set.
+- `STRIPE_WEBHOOK_SECRET` - enables verified payment webhooks when set.
+
+Frontend (optional `.env.local` at the repo root):
+
+- `VITE_API_URL` - backend API base including `/api`
+  (defaults to `http://localhost:5000/api`).
+
+## Administrator access
+
+Register an account in the storefront, then promote it:
+
+```
+cd backend
+node make-admin.js your@email.com
+```
+
+Or create a dedicated administrator with a strong password:
+
+```
+ADMIN_PASSWORD="a-long-strong-password" node set-admin-password.js admin@example.com
+```
+
+Administrators sign in at `/admin`. Every admin-only API route re-verifies
+the `admin` role against the database on each request.
+
+## Tests
+
+```
+cd backend
+npm test          # integration smoke tests against the configured database
+npm run upgrade   # apply migrations manually
+npm run seed      # seed/backfill the product catalog
+npm run check-db  # list database tables
+```
+
+Frontend checks:
+
+```
+npm run lint
+npm run build
+```
+
+## Payments
+
+Card payments use Stripe Checkout. The backend creates a hosted payment
+session from the server-stored order total (client prices are never trusted),
+and order payment status only becomes `paid` through a signature-verified
+Stripe webhook (`POST /api/payments/webhook`).
+
+Until `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are configured, the
+storefront reports card payments as unavailable and records orders as
+`unpaid`.

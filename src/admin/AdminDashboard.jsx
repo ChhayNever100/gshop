@@ -1,5 +1,4 @@
-
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   LayoutDashboard,
   Package,
@@ -24,6 +23,8 @@ import {
   Trash2,
 } from "lucide-react";
 
+const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+
 const navigation = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "products", label: "Products", icon: Package },
@@ -41,25 +42,71 @@ const sectionDescriptions = {
   discounts: "Create coupons and promotional campaigns.",
 };
 
+// Send requests to the backend
+async function apiRequest(path, options = {}) {
+  const token = localStorage.getItem("gamezone_admin_token");
+
+  if (!token) {
+    throw new Error("Admin session missing. Please sign in again.");
+  }
+
+  const response = await fetch(`${API}${path}`, {
+    ...options,
+    headers: {
+      ...(options.body
+        ? { "Content-Type": "application/json" }
+        : {}),
+      ...options.headers,
+      Authorization: `Bearer ${token}`,
+    },
+  });
+
+  const data = await response.json();
+
+  if (response.status === 401) {
+    localStorage.removeItem("gamezone_admin_token");
+    throw new Error("Admin session expired. Please sign in again.");
+  }
+
+  if (!response.ok || data.success === false) {
+    throw new Error(data.message || "Something went wrong.");
+  }
+
+  return data;
+}
+// Convert database discount data into frontend format
+function formatDiscount(item) {
+  return {
+    id: item.id,
+    code: item.code,
+    type: item.type,
+    value: Number(item.value),
+    expiresAt: item.expires_at
+      ? String(item.expires_at).slice(0, 10)
+      : "",
+    enabled: item.enabled,
+    flashSale: item.flash_sale,
+  };
+}
+
 function AdminDashboard({
   onBackToStore,
   products = [],
   onProductsChange = () => {},
   orders = [],
-  accounts = [],
+  accounts: initialAccounts = [],
   onOrdersChange = () => {},
   discounts = [],
   onDiscountsChange = () => {},
 }) {
-  // Navigation and general UI
   const [activePage, setActivePage] = useState("dashboard");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [search, setSearch] = useState("");
 
-  // Order management
   const [orderStatusFilter, setOrderStatusFilter] = useState("All");
+  const [loading, setLoading] = useState(false);
 
-  // Product management
+  // PRODUCT FORM
   const [showProductForm, setShowProductForm] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
 
@@ -74,14 +121,14 @@ function AdminDashboard({
     stock: "10",
   });
 
-  // Discount management
+  // DISCOUNT FORM
   const [discountCode, setDiscountCode] = useState("");
   const [discountType, setDiscountType] = useState("percentage");
   const [discountValue, setDiscountValue] = useState("");
   const [discountExpiry, setDiscountExpiry] = useState("");
   const [discountIsFlashSale, setDiscountIsFlashSale] = useState(false);
   const [discountMessage, setDiscountMessage] = useState("");
-
+  const [accounts, setAccounts] = useState(initialAccounts);
   const activeNavigation = navigation.find(
     (item) => item.id === activePage
   );
@@ -91,8 +138,107 @@ function AdminDashboard({
       ? "Dashboard Overview"
       : activeNavigation?.label || "Dashboard";
 
+  // LOAD ORDERS FROM DATABASE
+  useEffect(() => {
+    if (activePage !== "orders") return;
+
+    let cancelled = false;
+
+    const loadOrders = async () => {
+      setLoading(true);
+
+      try {
+        const data = await apiRequest("/orders");
+
+        if (!cancelled) {
+          onOrdersChange(data.orders);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          alert(`Could not load orders: ${error.message}`);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    loadOrders();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePage, onOrdersChange]);
+
+  // LOAD DISCOUNTS FROM DATABASE
+  useEffect(() => {
+    if (activePage !== "discounts") return;
+
+    let cancelled = false;
+
+    const loadDiscounts = async () => {
+      setLoading(true);
+
+      try {
+        const data = await apiRequest("/discounts");
+
+        if (!cancelled) {
+          onDiscountsChange(
+            data.discounts.map(formatDiscount)
+          );
+        }
+      } catch (error) {
+        if (!cancelled) {
+          alert(`Could not load discounts: ${error.message}`);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    };
+
+    loadDiscounts();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activePage, onDiscountsChange]);
+  // LOAD CUSTOMERS FROM POSTGRESQL
+useEffect(() => {
+  if (activePage !== "customers" && activePage !== "rewards") return;
+
+  let cancelled = false;
+
+  const loadCustomers = async () => {
+    setLoading(true);
+
+    try {
+      const data = await apiRequest("/customers");
+
+      if (!cancelled) {
+        setAccounts(data.customers);
+      }
+    } catch (error) {
+      if (!cancelled) {
+        alert(`Could not load customers: ${error.message}`);
+      }
+    } finally {
+      if (!cancelled) {
+        setLoading(false);
+      }
+    }
+  };
+
+  loadCustomers();
+
+  return () => {
+    cancelled = true;
+  };
+}, [activePage]);
   // ==========================================
-  // PRODUCT MANAGEMENT FUNCTIONS
+  // PRODUCT MANAGEMENT
   // ==========================================
 
   const resetProductForm = () => {
@@ -142,147 +288,207 @@ function AdminDashboard({
     }));
   };
 
-  const handleSaveProduct = (event) => {
+  const handleSaveProduct = async (event) => {
     event.preventDefault();
 
     if (
       !productForm.name.trim() ||
       !productForm.category.trim() ||
-      productForm.price === "" ||
       !Number.isFinite(Number(productForm.price)) ||
-      Number(productForm.price) < 0
+      Number(productForm.price) < 0 ||
+      !Number.isInteger(Number(productForm.stock)) ||
+      Number(productForm.stock) < 0
     ) {
-      alert("Please enter a product name, category, and valid price.");
+      alert("Please enter valid product information.");
       return;
     }
 
     const productData = {
-      ...productForm,
       name: productForm.name.trim(),
       category: productForm.category.trim(),
       price: Number(productForm.price),
-      oldPrice: Number(productForm.oldPrice) || 0,
+      oldPrice:
+        productForm.oldPrice === "" ||
+        !Number.isFinite(Number(productForm.oldPrice))
+          ? null
+          : Number(productForm.oldPrice),
       rating: Number(productForm.rating) || 5,
-      stock: Math.max(0, Number(productForm.stock) || 0),
+      image: productForm.image,
+      tag: productForm.tag,
+      stock: Number(productForm.stock),
     };
 
-    if (editingProduct) {
-      onProductsChange((currentProducts) =>
-        currentProducts.map((product) =>
-          product.id === editingProduct.id
-            ? { ...product, ...productData }
-            : product
-        )
-      );
-    } else {
-      onProductsChange((currentProducts) => [
-        ...currentProducts,
-        {
-          ...productData,
-          id: Date.now(),
-        },
-      ]);
-    }
+    try {
+      const isEditing = Boolean(editingProduct);
 
-    resetProductForm();
+      const data = await apiRequest(
+        isEditing
+          ? `/products/${editingProduct.id}`
+          : "/products",
+        {
+          method: isEditing ? "PUT" : "POST",
+          body: JSON.stringify({
+            ...productData,
+            image_url: productData.image,
+          }),
+        }
+      );
+
+      const savedProduct = {
+        ...productData,
+        ...data.product,
+        id: data.product.id,
+        price: Number(data.product.price),
+        stock: Number(data.product.stock),
+        image: data.product.image_url || productData.image,
+        oldPrice: productData.oldPrice,
+        rating: productData.rating,
+        tag: productData.tag,
+      };
+
+      if (isEditing) {
+        onProductsChange((current) =>
+          current.map((product) =>
+            product.id === editingProduct.id
+              ? savedProduct
+              : product
+          )
+        );
+      } else {
+        onProductsChange((current) => [
+          ...current,
+          savedProduct,
+        ]);
+      }
+
+      resetProductForm();
+      alert("Product saved successfully!");
+    } catch (error) {
+      alert(`Product could not be saved: ${error.message}`);
+    }
   };
 
-  const handleDeleteProduct = (product) => {
+  const handleDeleteProduct = async (product) => {
     const confirmed = window.confirm(
       `Are you sure you want to delete "${product.name}"?`
     );
 
     if (!confirmed) return;
 
-    onProductsChange((currentProducts) =>
-      currentProducts.filter((item) => item.id !== product.id)
-    );
+    try {
+      await apiRequest(`/products/${product.id}`, {
+        method: "DELETE",
+      });
+
+      onProductsChange((current) =>
+        current.filter((item) => item.id !== product.id)
+      );
+
+      alert("Product deleted successfully!");
+    } catch (error) {
+      alert(`Product could not be deleted: ${error.message}`);
+    }
   };
 
   // ==========================================
-  // ORDER MANAGEMENT FUNCTIONS
+  // ORDER MANAGEMENT
   // ==========================================
 
-  const updateOrderStatus = (orderNumber, newStatus) => {
-    onOrdersChange((currentOrders) =>
-      currentOrders.map((order) =>
-        order.orderNumber === orderNumber
-          ? { ...order, status: newStatus }
-          : order
-      )
-    );
+  const updateOrderStatus = async (orderNumber, newStatus) => {
+    try {
+      await apiRequest(
+        `/orders/${encodeURIComponent(orderNumber)}/status`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ status: newStatus }),
+        }
+      );
+
+      onOrdersChange((current) =>
+        current.map((order) =>
+          order.orderNumber === orderNumber
+            ? { ...order, status: newStatus }
+            : order
+        )
+      );
+    } catch (error) {
+      alert(`Could not update order: ${error.message}`);
+    }
   };
 
-  const handleDeleteOrder = (orderNumber) => {
+  const handleDeleteOrder = async (orderNumber) => {
     const confirmed = window.confirm(
       `Are you sure you want to delete order ${orderNumber}?`
     );
 
     if (!confirmed) return;
 
-    onOrdersChange((currentOrders) =>
-      currentOrders.filter(
-        (order) => order.orderNumber !== orderNumber
-      )
-    );
+    try {
+      await apiRequest(
+        `/orders/${encodeURIComponent(orderNumber)}`,
+        { method: "DELETE" }
+      );
+
+      onOrdersChange((current) =>
+        current.filter(
+          (order) => order.orderNumber !== orderNumber
+        )
+      );
+
+      alert("Order deleted successfully!");
+    } catch (error) {
+      alert(`Could not delete order: ${error.message}`);
+    }
   };
 
   // ==========================================
-  // DISCOUNT MANAGEMENT FUNCTIONS
+  // DISCOUNT MANAGEMENT
   // ==========================================
 
-  const addDiscount = (event) => {
+  const addDiscount = async (event) => {
     event.preventDefault();
 
     const code = discountCode.trim().toUpperCase();
     const value = Number(discountValue);
 
     if (!code || !Number.isFinite(value) || value <= 0) {
-      setDiscountMessage(
-        "Please enter a valid code and discount value."
-      );
-      return;
-    }
-
-    if (
-      discounts.some(
-        (item) => item.code?.trim().toUpperCase() === code
-      )
-    ) {
-      setDiscountMessage("This discount code already exists.");
+      setDiscountMessage("Please enter a valid code and value.");
       return;
     }
 
     if (discountType === "percentage" && value > 100) {
-      setDiscountMessage(
-        "Percentage cannot be greater than 100."
-      );
+      setDiscountMessage("Percentage cannot exceed 100.");
       return;
     }
 
-    const newDiscount = {
-      id: Date.now(),
-      code,
-      type: discountType,
-      value,
-      expiresAt: discountExpiry,
-      enabled: true,
-      flashSale: discountIsFlashSale,
-    };
+    try {
+      const data = await apiRequest("/discounts", {
+        method: "POST",
+        body: JSON.stringify({
+          code,
+          type: discountType,
+          value,
+          expiresAt: discountExpiry,
+          flashSale: discountIsFlashSale,
+        }),
+      });
 
-    onDiscountsChange((currentDiscounts) => [
-      ...currentDiscounts,
-      newDiscount,
-    ]);
+      onDiscountsChange((current) => [
+        ...current,
+        formatDiscount(data.discount),
+      ]);
 
-    setDiscountCode("");
-    setDiscountValue("");
-    setDiscountExpiry("");
-    setDiscountIsFlashSale(false);
-    setDiscountMessage("Discount created successfully!");
+      setDiscountCode("");
+      setDiscountValue("");
+      setDiscountExpiry("");
+      setDiscountIsFlashSale(false);
+      setDiscountMessage("Discount created successfully!");
+    } catch (error) {
+      setDiscountMessage(error.message);
+    }
   };
 
-  const editDiscount = (discount) => {
+  const editDiscount = async (discount) => {
     const newValue = window.prompt(
       "Enter the new discount value:",
       String(discount.value)
@@ -292,45 +498,136 @@ function AdminDashboard({
 
     const value = Number(newValue);
 
-    if (!Number.isFinite(value) || value <= 0) {
+    if (
+      !Number.isFinite(value) ||
+      value <= 0 ||
+      (discount.type === "percentage" && value > 100)
+    ) {
       alert("Please enter a valid discount value.");
       return;
     }
 
-    if (discount.type === "percentage" && value > 100) {
-      alert("Percentage cannot be greater than 100.");
-      return;
+    try {
+      const data = await apiRequest(
+        `/discounts/${discount.id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ value }),
+        }
+      );
+
+      onDiscountsChange((current) =>
+        current.map((item) =>
+          item.id === discount.id
+            ? formatDiscount(data.discount)
+            : item
+        )
+      );
+
+      alert("Discount updated successfully!");
+    } catch (error) {
+      alert(error.message);
     }
-
-    onDiscountsChange((currentDiscounts) =>
-      currentDiscounts.map((item) =>
-        item.id === discount.id
-          ? { ...item, value }
-          : item
-      )
-    );
   };
 
-  const toggleDiscount = (id) => {
-    onDiscountsChange((currentDiscounts) =>
-      currentDiscounts.map((item) =>
-        item.id === id
-          ? { ...item, enabled: !item.enabled }
-          : item
-      )
-    );
+  const toggleDiscount = async (discount) => {
+    try {
+      const data = await apiRequest(
+        `/discounts/${discount.id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            enabled: !discount.enabled,
+          }),
+        }
+      );
+
+      onDiscountsChange((current) =>
+        current.map((item) =>
+          item.id === discount.id
+            ? formatDiscount(data.discount)
+            : item
+        )
+      );
+    } catch (error) {
+      alert(error.message);
+    }
   };
 
-  const deleteDiscount = (id) => {
+  const deleteDiscount = async (id) => {
     const confirmed = window.confirm(
       "Are you sure you want to delete this discount?"
     );
 
     if (!confirmed) return;
 
-    onDiscountsChange((currentDiscounts) =>
-      currentDiscounts.filter((item) => item.id !== id)
+    try {
+      await apiRequest(`/discounts/${id}`, {
+        method: "DELETE",
+      });
+
+      onDiscountsChange((current) =>
+        current.filter((item) => item.id !== id)
+      );
+
+      alert("Discount deleted successfully!");
+    } catch (error) {
+      alert(error.message);
+    }
+  };
+
+  // ==========================================
+  // GAMER REWARDS MANAGEMENT
+  // ==========================================
+
+  const [rewardMessage, setRewardMessage] = useState("");
+
+  const adjustCustomerCoins = async (account, coins) => {
+    try {
+      const data = await apiRequest(
+        `/customers/${account.id}/coins`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ coins }),
+        }
+      );
+
+      setAccounts((current) =>
+        current.map((item) =>
+          item.id === account.id
+            ? { ...item, coins: data.customer.coins }
+            : item
+        )
+      );
+
+      setRewardMessage(
+        `${data.customer.name} now has ${data.customer.coins} coins.`
+      );
+    } catch (error) {
+      setRewardMessage(error.message);
+    }
+  };
+
+  const promptCoinAdjustment = (account) => {
+    const answer = window.prompt(
+      `Enter coins to add to ${account.name} (use a negative number to remove coins):`,
+      "50"
     );
+
+    if (answer === null) return;
+
+    const coins = Number(answer);
+
+    if (
+      !Number.isInteger(coins) ||
+      coins === 0 ||
+      Math.abs(coins) > 100000
+    ) {
+      alert("Please enter a non-zero whole number.");
+      return;
+    }
+
+    adjustCustomerCoins(account, coins);
   };
 
   // ==========================================
@@ -357,22 +654,25 @@ function AdminDashboard({
         {[
           {
             label: "Total Revenue",
-            value: "—",
-            detail: "Waiting for order data",
+            value: `$${orders.reduce(
+              (sum, order) => sum + Number(order.total || 0),
+              0
+            ).toFixed(2)}`,
+            detail: "From loaded orders",
             icon: DollarSign,
             color: "text-emerald-400",
           },
           {
             label: "Total Orders",
-            value: "—",
-            detail: "Waiting for order data",
+            value: orders.length,
+            detail: "Loaded orders",
             icon: ShoppingCart,
             color: "text-blue-400",
           },
           {
             label: "Customers",
-            value: "—",
-            detail: "Waiting for account data",
+            value: accounts.length,
+            detail: "Current customer records",
             icon: Users,
             color: "text-purple-400",
           },
@@ -422,7 +722,7 @@ function AdminDashboard({
               </h3>
 
               <p className="mt-1 text-xs text-zinc-500">
-                Revenue analytics
+                Store revenue
               </p>
             </div>
 
@@ -433,24 +733,13 @@ function AdminDashboard({
             <TrendingUp className="mb-3 h-9 w-9 text-purple-400" />
 
             <p className="font-medium text-zinc-300">
-              Your sales chart will appear here
-            </p>
-
-            <p className="mt-2 max-w-sm text-xs text-zinc-500">
-              Once we connect real orders and revenue data,
-              this area will show your store performance.
+              Sales chart coming soon
             </p>
           </div>
         </div>
 
         <div className="rounded-2xl border border-white/10 bg-[#11111b] p-6">
-          <h3 className="font-semibold text-white">
-            Quick Actions
-          </h3>
-
-          <p className="mt-1 text-xs text-zinc-500">
-            Manage your store
-          </p>
+          <h3 className="font-semibold text-white">Quick Actions</h3>
 
           <div className="mt-6 space-y-3">
             {[
@@ -482,15 +771,7 @@ function AdminDashboard({
 
       <div className="mt-5 rounded-2xl border border-white/10 bg-[#11111b] p-6">
         <div className="mb-5 flex items-center justify-between">
-          <div>
-            <h3 className="font-semibold text-white">
-              Recent Orders
-            </h3>
-
-            <p className="mt-1 text-xs text-zinc-500">
-              Latest customer purchases
-            </p>
-          </div>
+          <h3 className="font-semibold text-white">Recent Orders</h3>
 
           <button
             onClick={() => setActivePage("orders")}
@@ -501,17 +782,9 @@ function AdminDashboard({
         </div>
 
         {orders.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/10 p-8 text-center">
-            <ShoppingBag className="mx-auto mb-3 h-8 w-8 text-zinc-600" />
-
-            <p className="text-sm text-zinc-400">
-              No order data connected yet
-            </p>
-
-            <p className="mt-1 text-xs text-zinc-600">
-              Customer orders will appear here when available.
-            </p>
-          </div>
+          <p className="py-8 text-center text-sm text-zinc-400">
+            Open Orders to load your saved orders.
+          </p>
         ) : (
           <div className="space-y-3">
             {orders.slice(-5).reverse().map((order) => (
@@ -577,116 +850,33 @@ function AdminDashboard({
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Product Name *
-            </label>
+          {[
+            { label: "Product Name *", name: "name", placeholder: "Phantom Gaming Mouse" },
+            { label: "Category *", name: "category", placeholder: "Gaming Mouse" },
+            { label: "Price ($) *", name: "price", type: "number" },
+            { label: "Old Price ($)", name: "oldPrice", type: "number" },
+            { label: "Rating", name: "rating", type: "number" },
+            { label: "Product Tag", name: "tag", placeholder: "BEST SELLER" },
+            { label: "Stock Quantity", name: "stock", type: "number" },
+          ].map((field) => (
+            <div key={field.name}>
+              <label className="mb-2 block text-sm text-gray-300">
+                {field.label}
+              </label>
 
-            <input
-              name="name"
-              value={productForm.name}
-              onChange={handleProductFormChange}
-              placeholder="Phantom Gaming Mouse"
-              required
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Category *
-            </label>
-
-            <input
-              name="category"
-              value={productForm.category}
-              onChange={handleProductFormChange}
-              placeholder="Gaming Mouse"
-              required
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Price ($) *
-            </label>
-
-            <input
-              type="number"
-              name="price"
-              value={productForm.price}
-              onChange={handleProductFormChange}
-              min="0"
-              step="0.01"
-              required
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Old Price ($)
-            </label>
-
-            <input
-              type="number"
-              name="oldPrice"
-              value={productForm.oldPrice}
-              onChange={handleProductFormChange}
-              min="0"
-              step="0.01"
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Rating
-            </label>
-
-            <input
-              type="number"
-              name="rating"
-              value={productForm.rating}
-              onChange={handleProductFormChange}
-              min="0"
-              max="5"
-              step="0.1"
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Product Tag
-            </label>
-
-            <input
-              name="tag"
-              value={productForm.tag}
-              onChange={handleProductFormChange}
-              placeholder="BEST SELLER"
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
-
-          <div>
-            <label className="mb-2 block text-sm text-gray-300">
-              Stock Quantity
-            </label>
-
-            <input
-              type="number"
-              name="stock"
-              value={productForm.stock}
-              onChange={handleProductFormChange}
-              min="0"
-              step="1"
-              placeholder="10"
-              className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
-            />
-          </div>
+              <input
+                name={field.name}
+                type={field.type || "text"}
+                value={productForm[field.name]}
+                onChange={handleProductFormChange}
+                placeholder={field.placeholder || ""}
+                min={field.type === "number" ? "0" : undefined}
+                step={field.name === "rating" ? "0.1" : field.type === "number" ? "0.01" : undefined}
+                required={field.name === "name" || field.name === "category" || field.name === "price"}
+                className="w-full rounded-xl border border-white/10 bg-[#0b0b13] px-4 py-3 text-white outline-none focus:border-purple-500"
+              />
+            </div>
+          ))}
 
           <div className="sm:col-span-2">
             <label className="mb-2 block text-sm text-gray-300">
@@ -704,17 +894,11 @@ function AdminDashboard({
         </div>
 
         {productForm.image && (
-          <div>
-            <p className="mb-2 text-sm text-gray-400">
-              Image preview
-            </p>
-
-            <img
-              src={productForm.image}
-              alt="Product preview"
-              className="h-28 w-28 rounded-xl border border-white/10 object-cover"
-            />
-          </div>
+          <img
+            src={productForm.image}
+            alt="Product preview"
+            className="h-28 w-28 rounded-xl border border-white/10 object-cover"
+          />
         )}
 
         <div className="flex justify-end gap-3 border-t border-white/10 pt-5">
@@ -742,7 +926,7 @@ function AdminDashboard({
   // ==========================================
 
   const renderProducts = () => {
-    const filteredAdminProducts = products.filter((product) =>
+    const filteredProducts = products.filter((product) =>
       `${product.name || ""} ${product.category || ""}`
         .toLowerCase()
         .includes(search.toLowerCase())
@@ -774,35 +958,22 @@ function AdminDashboard({
 
         <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
           <div className="mb-5 flex items-center justify-between">
-            <h3 className="font-semibold text-white">
-              All Products
-            </h3>
+            <h3 className="font-semibold text-white">All Products</h3>
 
             <span className="text-sm text-gray-400">
               {products.length} products
             </span>
           </div>
 
-          {filteredAdminProducts.length === 0 ? (
-            <div className="py-12 text-center">
-              <Package
-                size={36}
-                className="mx-auto mb-3 text-gray-500"
-              />
-
-              <p className="font-medium text-gray-300">
-                No products found
-              </p>
-
-              <p className="mt-1 text-sm text-gray-500">
-                Try another search or add a new product.
-              </p>
-            </div>
+          {filteredProducts.length === 0 ? (
+            <p className="py-12 text-center text-gray-400">
+              No products found.
+            </p>
           ) : (
             <div className="space-y-3">
-              {filteredAdminProducts.map((product) => (
+              {filteredProducts.map((product) => (
                 <div
-                  key={product.id || product.name}
+                  key={product.id}
                   className="flex flex-col gap-4 rounded-xl border border-white/10 bg-white/[0.03] p-4 sm:flex-row sm:items-center"
                 >
                   <img
@@ -827,28 +998,15 @@ function AdminDashboard({
                       ${Number(product.price || 0).toFixed(2)}
                     </p>
 
-                    <p
-                      className={`mt-1 text-sm font-medium ${
-                        Number(product.stock ?? 0) === 0
-                          ? "text-red-400"
-                          : Number(product.stock ?? 0) <= 5
-                            ? "text-yellow-400"
-                            : "text-green-400"
-                      }`}
-                    >
+                    <p className="mt-1 text-sm text-gray-400">
                       Stock: {product.stock ?? 0} units
-                      {Number(product.stock ?? 0) === 0
-                        ? " · Out of Stock"
-                        : Number(product.stock ?? 0) <= 5
-                          ? " · Low Stock"
-                          : " · In Stock"}
                     </p>
                   </div>
 
                   <div className="flex flex-wrap gap-2">
                     <button
                       onClick={() => handleEditProduct(product)}
-                      className="flex items-center gap-2 rounded-lg border border-blue-500/30 px-4 py-2 text-sm text-blue-400 transition hover:bg-blue-500/10"
+                      className="flex items-center gap-2 rounded-lg border border-blue-500/30 px-4 py-2 text-sm text-blue-400 hover:bg-blue-500/10"
                     >
                       <Pencil size={15} />
                       Edit
@@ -856,7 +1014,7 @@ function AdminDashboard({
 
                     <button
                       onClick={() => handleDeleteProduct(product)}
-                      className="flex items-center gap-2 rounded-lg border border-red-500/30 px-4 py-2 text-sm text-red-400 transition hover:bg-red-500/10"
+                      className="flex items-center gap-2 rounded-lg border border-red-500/30 px-4 py-2 text-sm text-red-400 hover:bg-red-500/10"
                     >
                       <Trash2 size={15} />
                       Delete
@@ -877,14 +1035,13 @@ function AdminDashboard({
 
   const renderOrders = () => {
     const filteredOrders = orders.filter((order) => {
-      const customerName = order.customer?.fullName || "";
-      const orderNumber = order.orderNumber || "";
-      const email =
-        order.accountEmail || order.customer?.email || "";
+      const name = order.customer?.fullName || "";
+      const number = order.orderNumber || "";
+      const email = order.accountEmail || order.customer?.email || "";
 
       return (
-        orderNumber.toLowerCase().includes(search.toLowerCase()) ||
-        customerName.toLowerCase().includes(search.toLowerCase()) ||
+        number.toLowerCase().includes(search.toLowerCase()) ||
+        name.toLowerCase().includes(search.toLowerCase()) ||
         email.toLowerCase().includes(search.toLowerCase())
       );
     });
@@ -909,36 +1066,25 @@ function AdminDashboard({
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
-            <p className="text-sm text-gray-400">
-              Total Orders
-            </p>
-
+            <p className="text-sm text-gray-400">Total Orders</p>
             <p className="mt-2 text-3xl font-bold text-white">
               {orders.length}
             </p>
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
-            <p className="text-sm text-gray-400">
-              Pending Orders
-            </p>
-
+            <p className="text-sm text-gray-400">Pending Orders</p>
             <p className="mt-2 text-3xl font-bold text-yellow-400">
-              {
-                orders.filter(
-                  (order) =>
-                    !order.status || order.status === "Pending"
-                ).length
-              }
+              {orders.filter(
+                (order) => !order.status || order.status === "Pending"
+              ).length}
             </p>
           </div>
         </div>
 
         <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
           <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-            <h3 className="font-semibold text-white">
-              All Orders
-            </h3>
+            <h3 className="font-semibold text-white">All Orders</h3>
 
             <select
               value={orderStatusFilter}
@@ -957,21 +1103,14 @@ function AdminDashboard({
             </select>
           </div>
 
-          {visibleOrders.length === 0 ? (
-            <div className="py-12 text-center">
-              <ShoppingBag
-                size={36}
-                className="mx-auto mb-3 text-gray-500"
-              />
-
-              <p className="font-medium text-gray-300">
-                No orders found
-              </p>
-
-              <p className="mt-1 text-sm text-gray-500">
-                Customer orders will appear here when available.
-              </p>
-            </div>
+          {loading ? (
+            <p className="py-10 text-center text-gray-400">
+              Loading orders...
+            </p>
+          ) : visibleOrders.length === 0 ? (
+            <p className="py-12 text-center text-gray-400">
+              No orders found.
+            </p>
           ) : (
             <div className="space-y-4">
               {visibleOrders.map((order) => (
@@ -996,13 +1135,9 @@ function AdminDashboard({
                       </p>
 
                       <p className="mt-1 text-xs text-gray-500">
-                        {order.date || "Date unavailable"}
-                      </p>
-
-                      <p className="mt-1 text-xs text-purple-300">
-                        {order.accountEmail
-                          ? "Registered Account Order"
-                          : "Guest Checkout Order"}
+                        {order.date
+                          ? new Date(order.date).toLocaleString()
+                          : "Date unavailable"}
                       </p>
                     </div>
 
@@ -1012,22 +1147,12 @@ function AdminDashboard({
                       </p>
 
                       <div className="mt-2 space-y-1">
-                        <p className="text-sm text-gray-400">
-                          {order.items?.length || 0} product types
-                        </p>
-
-                        {order.items?.map((item) => (
+                        {order.items?.map((item, index) => (
                           <p
-                            key={item.id || item.name}
+                            key={`${item.id || item.name}-${index}`}
                             className="text-sm text-gray-300"
                           >
                             {item.name} × {item.quantity || 1}
-                            {" — "}
-                            $
-                            {(
-                              Number(item.price || 0) *
-                              Number(item.quantity || 1)
-                            ).toFixed(2)}
                           </p>
                         ))}
                       </div>
@@ -1035,11 +1160,8 @@ function AdminDashboard({
                   </div>
 
                   <div className="mt-4 flex flex-col gap-3 border-t border-white/10 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                    <span className="text-sm text-gray-400">
-                      Order Status
-                    </span>
-
-                    <select
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
                       value={order.status || "Pending"}
                       onChange={(event) =>
                         updateOrderStatus(
@@ -1057,25 +1179,35 @@ function AdminDashboard({
                       <option value="Completed">Completed</option>
                     </select>
 
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          order.paymentStatus === "paid"
+                            ? "bg-green-500/10 text-green-400"
+                            : order.paymentStatus === "failed"
+                              ? "bg-red-500/10 text-red-400"
+                              : "bg-yellow-500/10 text-yellow-300"
+                        }`}
+                      >
+                        {(order.paymentStatus || "unpaid").toUpperCase()}
+                      </span>
+                    </div>
+
                     <div className="flex flex-wrap gap-2">
                       <button
                         onClick={() =>
                           handleDeleteOrder(order.orderNumber)
                         }
-                        className="rounded-lg border border-red-500/30 px-4 py-2 text-sm font-semibold text-red-400 transition hover:bg-red-500/10"
+                        className="rounded-lg border border-red-500/30 px-4 py-2 text-sm font-semibold text-red-400 hover:bg-red-500/10"
                       >
                         Delete Order
                       </button>
 
                       <button
                         onClick={() =>
-                          updateOrderStatus(
-                            order.orderNumber,
-                            "Completed"
-                          )
+                          updateOrderStatus(order.orderNumber, "Completed")
                         }
                         disabled={order.status === "Completed"}
-                        className="rounded-lg border border-green-500/30 px-4 py-2 text-sm font-semibold text-green-400 transition hover:bg-green-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+                        className="rounded-lg border border-green-500/30 px-4 py-2 text-sm font-semibold text-green-400 hover:bg-green-500/10 disabled:opacity-40"
                       >
                         {order.status === "Completed"
                           ? "Completed ✓"
@@ -1097,43 +1229,28 @@ function AdminDashboard({
   // ==========================================
 
   const renderCustomers = () => {
-    const totalCustomers = accounts.length;
-
-    const customersWithOrders = accounts.filter((account) =>
-      orders.some(
-        (order) =>
-          order.accountEmail?.toLowerCase() ===
-          account.email?.toLowerCase()
-      )
-    );
-
-    const customersWithoutOrders =
-      totalCustomers - customersWithOrders.length;
-
-    const totalSpent = (email) =>
-      orders
-        .filter(
-          (order) =>
-            order.accountEmail?.toLowerCase() ===
-            email?.toLowerCase()
-        )
-        .reduce(
-          (sum, order) => sum + Number(order.total || 0),
-          0
-        );
-
-    const orderCount = (email) =>
-      orders.filter(
-        (order) =>
-          order.accountEmail?.toLowerCase() ===
-          email?.toLowerCase()
-      ).length;
-
     const filteredCustomers = accounts.filter((account) =>
       `${account.name || ""} ${account.email || ""}`
         .toLowerCase()
         .includes(search.toLowerCase())
     );
+
+    const orderCount = (email) =>
+      orders.filter(
+        (order) =>
+          order.accountEmail?.toLowerCase() === email?.toLowerCase()
+      ).length;
+
+    const totalSpent = (email) =>
+      orders
+        .filter(
+          (order) =>
+            order.accountEmail?.toLowerCase() === email?.toLowerCase()
+        )
+        .reduce(
+          (sum, order) => sum + Number(order.total || 0),
+          0
+        );
 
     return (
       <div>
@@ -1142,9 +1259,7 @@ function AdminDashboard({
             GAMEZONE MANAGEMENT
           </p>
 
-          <h2 className="text-3xl font-bold text-white">
-            Customers
-          </h2>
+          <h2 className="text-3xl font-bold text-white">Customers</h2>
 
           <p className="mt-2 text-sm text-zinc-400">
             View registered customers and their shopping activity.
@@ -1153,32 +1268,36 @@ function AdminDashboard({
 
         <div className="mb-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
-            <p className="text-sm text-zinc-400">
-              Registered Customers
-            </p>
-
+            <p className="text-sm text-zinc-400">Registered Customers</p>
             <p className="mt-3 text-3xl font-bold text-white">
-              {totalCustomers}
+              {accounts.length}
             </p>
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
-            <p className="text-sm text-zinc-400">
-              Customers Who Purchased
-            </p>
-
+            <p className="text-sm text-zinc-400">Customers Who Purchased</p>
             <p className="mt-3 text-3xl font-bold text-white">
-              {customersWithOrders.length}
+              {accounts.filter((account) =>
+                orders.some(
+                  (order) =>
+                    order.accountEmail?.toLowerCase() ===
+                    account.email?.toLowerCase()
+                )
+              ).length}
             </p>
           </div>
 
           <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
-            <p className="text-sm text-zinc-400">
-              Never Purchased
-            </p>
-
+            <p className="text-sm text-zinc-400">Never Purchased</p>
             <p className="mt-3 text-3xl font-bold text-white">
-              {customersWithoutOrders}
+              {accounts.filter(
+                (account) =>
+                  !orders.some(
+                    (order) =>
+                      order.accountEmail?.toLowerCase() ===
+                      account.email?.toLowerCase()
+                  )
+              ).length}
             </p>
           </div>
         </div>
@@ -1191,11 +1310,9 @@ function AdminDashboard({
           </div>
 
           {filteredCustomers.length === 0 ? (
-            <div className="p-8 text-center text-zinc-400">
-              {accounts.length === 0
-                ? "No registered customers yet."
-                : "No customers match your search."}
-            </div>
+            <p className="p-8 text-center text-zinc-400">
+              No customers found.
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -1203,6 +1320,7 @@ function AdminDashboard({
                   <tr>
                     <th className="p-4">Customer</th>
                     <th className="p-4">Email</th>
+                    <th className="p-4">Coins</th>
                     <th className="p-4">Orders</th>
                     <th className="p-4">Total Spent</th>
                   </tr>
@@ -1218,8 +1336,12 @@ function AdminDashboard({
                         {account.name}
                       </td>
 
+                      <td className="p-4">{account.email}</td>
+
                       <td className="p-4">
-                        {account.email}
+                        <span className="font-semibold text-yellow-300">
+                          {Number(account.coins ?? 0)}
+                        </span>
                       </td>
 
                       <td className="p-4">
@@ -1273,10 +1395,9 @@ function AdminDashboard({
 
             <input
               value={discountCode}
-              onChange={(event) =>
-                setDiscountCode(event.target.value)
-              }
+              onChange={(event) => setDiscountCode(event.target.value)}
               placeholder="Example: GAMING20"
+              required
               className="w-full rounded-xl border border-white/10 bg-[#09090f] px-4 py-3 text-white outline-none focus:border-purple-500"
             />
           </div>
@@ -1289,9 +1410,7 @@ function AdminDashboard({
 
               <select
                 value={discountType}
-                onChange={(event) =>
-                  setDiscountType(event.target.value)
-                }
+                onChange={(event) => setDiscountType(event.target.value)}
                 className="w-full rounded-xl border border-white/10 bg-[#09090f] px-4 py-3 text-white outline-none"
               >
                 <option value="percentage">Percentage (%)</option>
@@ -1309,10 +1428,9 @@ function AdminDashboard({
                 min="0.01"
                 step="0.01"
                 value={discountValue}
-                onChange={(event) =>
-                  setDiscountValue(event.target.value)
-                }
+                onChange={(event) => setDiscountValue(event.target.value)}
                 placeholder="Example: 20"
+                required
                 className="w-full rounded-xl border border-white/10 bg-[#09090f] px-4 py-3 text-white outline-none"
               />
             </div>
@@ -1326,9 +1444,7 @@ function AdminDashboard({
             <input
               type="date"
               value={discountExpiry}
-              onChange={(event) =>
-                setDiscountExpiry(event.target.value)
-              }
+              onChange={(event) => setDiscountExpiry(event.target.value)}
               className="w-full rounded-xl border border-white/10 bg-[#09090f] px-4 py-3 text-white outline-none"
             />
           </div>
@@ -1366,7 +1482,11 @@ function AdminDashboard({
           Existing Discounts ({discounts.length})
         </h3>
 
-        {discounts.length === 0 ? (
+        {loading ? (
+          <p className="py-8 text-center text-gray-400">
+            Loading discounts...
+          </p>
+        ) : discounts.length === 0 ? (
           <p className="text-sm text-zinc-400">
             No discounts have been created yet.
           </p>
@@ -1414,7 +1534,7 @@ function AdminDashboard({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => toggleDiscount(item.id)}
+                    onClick={() => toggleDiscount(item)}
                     className="rounded-lg border border-purple-500/30 px-4 py-2 text-sm text-purple-300 hover:bg-purple-500/10"
                   >
                     {item.enabled ? "Disable" : "Enable"}
@@ -1445,7 +1565,140 @@ function AdminDashboard({
   );
 
   // ==========================================
-  // PLACEHOLDER PAGES
+  // REWARDS PAGE
+  // ==========================================
+
+  const renderRewards = () => {
+    const totalCoins = accounts.reduce(
+      (sum, account) => sum + Number(account.coins ?? 0),
+      0
+    );
+
+    const averageCoins = accounts.length
+      ? Math.round(totalCoins / accounts.length)
+      : 0;
+
+    return (
+      <div>
+        <div className="mb-8">
+          <p className="mb-2 text-sm text-purple-300">
+            GAMEZONE MANAGEMENT
+          </p>
+
+          <h2 className="text-3xl font-bold text-white">
+            Gamer Rewards
+          </h2>
+
+          <p className="mt-2 text-sm text-zinc-400">
+            Customers earn 50 welcome coins at registration and 10 coins for
+            every $10 spent. 100 coins equal $1 at checkout.
+          </p>
+        </div>
+
+        <div className="mb-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
+            <p className="text-sm text-zinc-400">Coins In Circulation</p>
+            <p className="mt-3 text-3xl font-bold text-yellow-300">
+              {totalCoins}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
+            <p className="text-sm text-zinc-400">Average Balance</p>
+            <p className="mt-3 text-3xl font-bold text-white">
+              {averageCoins}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-white/10 bg-[#11111b] p-5">
+            <p className="text-sm text-zinc-400">Reward Members</p>
+            <p className="mt-3 text-3xl font-bold text-white">
+              {accounts.length}
+            </p>
+          </div>
+        </div>
+
+        {rewardMessage && (
+          <p className="mb-5 rounded-xl bg-purple-500/10 p-4 text-sm text-purple-300">
+            {rewardMessage}
+          </p>
+        )}
+
+        <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#11111b]">
+          <div className="border-b border-white/10 p-5">
+            <h3 className="text-lg font-semibold text-white">
+              Customer Coin Balances
+            </h3>
+          </div>
+
+          {loading ? (
+            <p className="p-8 text-center text-zinc-400">
+              Loading customers...
+            </p>
+          ) : accounts.length === 0 ? (
+            <p className="p-8 text-center text-zinc-400">
+              No registered customers yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-white/5 text-zinc-400">
+                  <tr>
+                    <th className="p-4">Customer</th>
+                    <th className="p-4">Email</th>
+                    <th className="p-4">Coin Balance</th>
+                    <th className="p-4">Adjust Coins</th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {accounts.map((account) => (
+                    <tr
+                      key={account.id}
+                      className="border-t border-white/10 text-zinc-300"
+                    >
+                      <td className="p-4 font-medium text-white">
+                        {account.name}
+                      </td>
+
+                      <td className="p-4">{account.email}</td>
+
+                      <td className="p-4 font-semibold text-yellow-300">
+                        {Number(account.coins ?? 0)}
+                      </td>
+
+                      <td className="p-4">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => promptCoinAdjustment(account)}
+                            className="rounded-lg border border-purple-500/30 px-3 py-1.5 text-xs text-purple-300 hover:bg-purple-500/10"
+                          >
+                            Custom Amount
+                          </button>
+
+                          <button
+                            onClick={() =>
+                              adjustCustomerCoins(account, 100)
+                            }
+                            className="rounded-lg border border-green-500/30 px-3 py-1.5 text-xs text-green-400 hover:bg-green-500/10"
+                          >
+                            +100 Coins
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // ==========================================
+  // PLACEHOLDER PAGE
   // ==========================================
 
   const renderPlaceholder = () => {
@@ -1477,9 +1730,7 @@ function AdminDashboard({
           </h3>
 
           <p className="mt-3 max-w-md text-sm leading-6 text-zinc-400">
-            This section is ready for development. We'll connect
-            it to your actual GAMEZONE store data and build its
-            management tools step by step.
+            This section is ready for future development.
           </p>
 
           <div className="mt-6 rounded-full border border-purple-500/20 bg-purple-500/10 px-4 py-2 text-xs text-purple-300">
@@ -1633,7 +1884,6 @@ function AdminDashboard({
               className="relative rounded-xl border border-white/10 p-2.5 text-zinc-400 hover:bg-white/5"
             >
               <Bell className="h-5 w-5" />
-
               <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-purple-500" />
             </button>
 
@@ -1652,9 +1902,11 @@ function AdminDashboard({
                 ? renderOrders()
                 : activePage === "customers"
                   ? renderCustomers()
-                  : activePage === "discounts"
-                    ? renderDiscounts()
-                    : renderPlaceholder()}
+                  : activePage === "rewards"
+                    ? renderRewards()
+                    : activePage === "discounts"
+                      ? renderDiscounts()
+                      : renderPlaceholder()}
         </div>
 
         <footer className="border-t border-white/10 px-8 py-5 text-center text-xs text-zinc-600">

@@ -4,9 +4,14 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test tests/smoke.test.js",
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "upgrade": "node upgrade-database.js",
+    "seed": "node seed-products.js",
+    "check-db": "node check-db.js",
+    "make-admin": "node make-admin.js",
+    "set-admin-password": "node set-admin-password.js"
   },
   "keywords": [],
   "author": "",
@@ -20,6 +25,7 @@
     "express-rate-limit": "^8.7.6",
     "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "stripe": "^23.4.0"
   }
 }

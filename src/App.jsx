@@ -1,10 +1,12 @@
-import AdminDashboard from "./admin/AdminDashboard";
+
+import CustomerOrderHistory from "./CustomerOrderHistory";
+import WishlistWidget from "./WishlistWidget";
+import AdminGate from "./AdminGate";
 import { useEffect, useState } from "react";
 import {
   Search,
   ShoppingCart,
   Gamepad2,
-  Heart,
   ArrowRight,
   ArrowLeft,
   Star,
@@ -22,10 +24,14 @@ import {
   TicketPercent,
   Eye,
   EyeOff,
-  ShoppingBag,
   Award,
   MapPin,
+  Scale,
+  Trash2,
+  Timer,
 } from "lucide-react";
+
+const API = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? "/api" : "http://localhost:5000/api");
 
 const products = [
   {
@@ -70,7 +76,7 @@ const products = [
   },
 ];
 
-const formatMoney = (amount) => `$${amount.toFixed(2)}`;
+const formatMoney = (amount) => `$${Number(amount ?? 0).toFixed(2)}`;
 
 
 function App() {
@@ -78,8 +84,90 @@ function App() {
     window.location.pathname === "/admin"
   );
 
+  // Keep the admin route in sync with browser navigation.
+  useEffect(() => {
+    const syncRoute = () =>
+      setIsAdminPage(window.location.pathname === "/admin");
+
+    window.addEventListener("popstate", syncRoute);
+
+    return () =>
+      window.removeEventListener("popstate", syncRoute);
+  }, []);
+
   // Shared product data for Store and Admin
   const [storeProducts, setStoreProducts] = useState(products);
+// LOAD PRODUCTS FROM POSTGRESQL
+useEffect(() => {
+  let cancelled = false;
+
+  const loadProducts = async () => {
+    try {
+      const response = await fetch(
+        `${API}/products`
+      );
+
+      if (!response.ok) {
+        throw new Error("Could not load products.");
+      }
+
+      const data = await response.json();
+
+      if (!data.success) {
+        throw new Error("Product loading failed.");
+      }
+
+      const databaseProducts = data.products.map((product) => {
+        const oldProduct = products.find(
+          (item) => item.name === product.name
+        );
+
+        return {
+          ...oldProduct,
+          ...product,
+
+          id: product.id,
+          name: product.name,
+          category: product.category,
+          price: Number(product.price),
+          stock: Number(product.stock),
+
+          image:
+            product.image_url ||
+            oldProduct?.image ||
+            "",
+
+          oldPrice:
+            product.oldPrice !== null &&
+            product.oldPrice !== undefined
+              ? Number(product.oldPrice)
+              : oldProduct?.oldPrice ?? Number(product.price),
+
+          rating: Number(
+            product.rating ?? oldProduct?.rating ?? 5
+          ),
+
+          tag:
+            product.tag ||
+            oldProduct?.tag ||
+            "NEW",
+        };
+      });
+
+      if (!cancelled) {
+        setStoreProducts(databaseProducts);
+      }
+    } catch (error) {
+      console.error("Product loading error:", error);
+    }
+  };
+
+  loadProducts();
+
+  return () => {
+    cancelled = true;
+  };
+}, []);
   // STORE
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -131,6 +219,13 @@ const [discounts, setDiscounts] = useState(() => {
 
   // SHOPPING CART
   const [cartItems, setCartItems] = useState([]);
+
+  // PRODUCT COMPARISON
+  const [compareIds, setCompareIds] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  // CARD PAYMENTS
+  const [paymentsEnabled, setPaymentsEnabled] = useState(false);
   // Shared orders for Store and Admin
 const [orders, setOrders] = useState(() => {
   try {
@@ -151,9 +246,117 @@ useEffect(() => {
 useEffect(() => {
   localStorage.setItem("gamezone_discounts", JSON.stringify(discounts));
 }, [discounts]);
+// LOAD DISCOUNTS FROM POSTGRESQL
+useEffect(() => {
+  const loadDiscounts = async () => {
+    try {
+      const response = await fetch(
+        `${API}/discounts`
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error("Could not load discounts.");
+      }
+
+      const databaseDiscounts = data.discounts.map((item) => ({
+        id: item.id,
+        code: item.code,
+        type: item.type,
+        value: Number(item.value),
+        expiresAt: item.expires_at
+          ? String(item.expires_at).slice(0, 10)
+          : "",
+        enabled: item.enabled,
+        flashSale: item.flash_sale,
+      }));
+
+      setDiscounts(databaseDiscounts);
+    } catch (error) {
+      console.error("Discount loading error:", error);
+    }
+  };
+
+  loadDiscounts();
+}, []);
+
+// CHECK WHETHER CARD PAYMENTS ARE CONFIGURED
+useEffect(() => {
+  let cancelled = false;
+
+  const loadPaymentConfig = async () => {
+    try {
+      const response = await fetch(`${API}/payments/config`);
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error("Payment configuration could not be loaded.");
+      }
+
+      if (!cancelled) {
+        setPaymentsEnabled(Boolean(data.paymentsEnabled));
+      }
+    } catch (error) {
+      console.error("Payment configuration error:", error);
+    }
+  };
+
+  loadPaymentConfig();
+
+  return () => {
+    cancelled = true;
+  };
+}, []);
+
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [checkoutStep, setCheckoutStep] = useState("details");
   const [completedOrder, setCompletedOrder] = useState(null);
+
+// RESTORE THE CONFIRMATION SCREEN AFTER A CARD PAYMENT REDIRECT
+useEffect(() => {
+  const restorePaymentReturn = async () => {
+    const params = new URLSearchParams(window.location.search);
+
+    const payment = params.get("payment");
+    const orderNumber = params.get("order");
+
+    if (payment !== "success" || !orderNumber) {
+      return;
+    }
+
+    window.history.replaceState({}, "", "/");
+
+    try {
+      const savedPendingOrder = localStorage.getItem(
+        "gamezone_pending_order"
+      );
+
+      if (!savedPendingOrder) {
+        return;
+      }
+
+      const pendingOrder = JSON.parse(savedPendingOrder);
+
+      if (pendingOrder.orderNumber !== orderNumber) {
+        return;
+      }
+
+      localStorage.removeItem("gamezone_pending_order");
+
+      await Promise.resolve();
+
+      setCompletedOrder(pendingOrder);
+      setCheckoutOpen(true);
+      setCheckoutStep("success");
+    } catch (error) {
+      console.error("Payment return error:", error);
+    }
+  };
+
+  restorePaymentReturn();
+}, []);
 
   // DELIVERY
   const [delivery, setDelivery] = useState({
@@ -165,6 +368,70 @@ useEffect(() => {
   const [locationLoading, setLocationLoading] = useState(false);
 const [locationError, setLocationError] = useState("");
 
+  // RESTORE CUSTOMER LOGIN AFTER REFRESH
+useEffect(() => {
+  const token = localStorage.getItem("gamezone_token");
+
+  if (!token) return;
+
+  let cancelled = false;
+
+  const restoreSession = async () => {
+    try {
+      const response = await fetch(
+        `${API}/auth/me`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      const data = await response.json();
+
+      if (response.status === 401) {
+        localStorage.removeItem("gamezone_token");
+        return;
+      }
+
+      if (!response.ok || !data.success) {
+        throw new Error("Could not restore your account.");
+      }
+
+      if (cancelled) return;
+
+      const restoredCustomer = {
+        ...data.user,
+        coins: Number(data.user.coins),
+        orders: [],
+      };
+
+      setCustomer(restoredCustomer);
+
+      setAccounts((current) => [
+        ...current.filter(
+          (account) => account.id !== restoredCustomer.id
+        ),
+        restoredCustomer,
+      ]);
+
+      setDelivery((current) => ({
+        ...current,
+        fullName: restoredCustomer.name,
+        email: restoredCustomer.email,
+      }));
+
+    } catch (error) {
+      console.error("Session recovery error:", error);
+    }
+  };
+
+  restoreSession();
+
+  return () => {
+    cancelled = true;
+  };
+}, []);
   // REWARDS AND DISCOUNTS
   const [coinsToUse, setCoinsToUse] = useState(0);
   const [couponInput, setCouponInput] = useState("");
@@ -173,7 +440,6 @@ const [locationError, setLocationError] = useState("");
 
   const shippingCost = 3;
   const coinValue = 0.01;
-  const welcomeCoins = 50;
 
   const subtotal = cartItems.reduce(
     (sum, item) => sum + item.price * item.quantity,
@@ -213,10 +479,6 @@ const couponDiscount = activeDiscount
     subtotal - couponDiscount - coinDiscount + shippingCost
   );
 
-  const coinsEarned = customer
-    ? Math.floor(Math.max(0, subtotal - couponDiscount) / 10) * 10
-    : 0;
-
   const cartCount = cartItems.reduce(
     (sum, item) => sum + item.quantity,
     0
@@ -240,6 +502,15 @@ const couponDiscount = activeDiscount
       return 0;
     });
 
+  // ACTIVE FLASH SALES FOR THE STOREFRONT BANNER
+  const flashSales = discounts.filter(
+    (item) =>
+      item.flashSale &&
+      item.enabled &&
+      (!item.expiresAt ||
+        new Date(item.expiresAt + "T23:59:59") >= new Date())
+  );
+
   // ACCOUNT FORM
   const updateAccountForm = (event) => {
     const { name, value } = event.target;
@@ -253,28 +524,37 @@ const couponDiscount = activeDiscount
   };
 
   // REGISTER
-  const registerAccount = (event) => {
-    event.preventDefault();
+const registerAccount = async (event) => {
+  event.preventDefault();
 
-    const email = accountForm.email.trim().toLowerCase();
+  try {
+    const response = await fetch(
+      `${API}/auth/register`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: accountForm.name.trim(),
+          email: accountForm.email.trim().toLowerCase(),
+          password: accountForm.password,
+        }),
+      }
+    );
 
-    if (accounts.some((account) => account.email === email)) {
-      setAccountMessage("An account with this email already exists.");
-      return;
-    }
+    const data = await response.json();
 
-    if (accountForm.password.length < 6) {
-      setAccountMessage("Password must be at least 6 characters.");
-      return;
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Registration failed.");
     }
 
     const newAccount = {
-      id: Date.now(),
-      name: accountForm.name.trim(),
-      email,
-      coins: welcomeCoins,
+      ...data.user,
       orders: [],
     };
+
+    localStorage.setItem("gamezone_token", data.token);
 
     setAccounts((current) => [...current, newAccount]);
     setCustomer(newAccount);
@@ -288,44 +568,86 @@ const couponDiscount = activeDiscount
     setAccountForm({ name: "", email: "", password: "" });
     setAccountScreen("");
     setAccountMessage("");
-  };
+  } catch (error) {
+    setAccountMessage(error.message);
+  }
+};
 
   // LOGIN
-  const loginAccount = (event) => {
-    event.preventDefault();
+const loginAccount = async (event) => {
+  event.preventDefault();
 
-    const email = accountForm.email.trim().toLowerCase();
-    const existingAccount = accounts.find(
-      (account) => account.email === email
+  try {
+    const response = await fetch(
+      `${API}/auth/login`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: accountForm.email.trim().toLowerCase(),
+          password: accountForm.password,
+        }),
+      }
     );
 
-    if (!existingAccount) {
-      setAccountMessage(
-        "Account not found in this prototype. Please register first."
-      );
-      return;
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Login failed.");
     }
 
-    // Prototype only: real password verification requires a backend.
-    setCustomer(existingAccount);
+    const loggedInUser = {
+      ...data.user,
+      coins: Number(data.user.coins),
+      orders: [],
+    };
+
+    localStorage.setItem("gamezone_token", data.token);
+
+    setCustomer(loggedInUser);
+
+    setAccounts((current) => [
+      ...current.filter(
+        (account) => account.email.toLowerCase() !== loggedInUser.email.toLowerCase()
+      ),
+      loggedInUser,
+    ]);
 
     setDelivery((current) => ({
       ...current,
-      fullName: existingAccount.name,
-      email: existingAccount.email,
+      fullName: loggedInUser.name,
+      email: loggedInUser.email,
     }));
 
     setAccountForm({ name: "", email: "", password: "" });
     setAccountScreen("");
     setAccountMessage("");
-  };
+  } catch (error) {
+    setAccountMessage(error.message);
+  }
+};
 
   // LOGOUT
-  const logoutAccount = () => {
-    setCustomer(null);
-    setCoinsToUse(0);
-    setAccountScreen("");
-  };
+const logoutAccount = () => {
+  // Remove saved login session
+  localStorage.removeItem("gamezone_token");
+
+  // Clear customer information
+  setCustomer(null);
+  setCoinsToUse(0);
+  setAccountScreen("");
+  setAccountMessage("");
+
+  // Clear delivery account details
+  setDelivery({
+    fullName: "",
+    phone: "",
+    email: "",
+    address: "",
+  });
+};
 
   // CART
   const handleAddToCart = (product) => {
@@ -348,6 +670,33 @@ const couponDiscount = activeDiscount
     setSelectedProduct(null);
     setCheckoutStep("details");
     setCheckoutOpen(true);
+  };
+
+  // PRODUCT COMPARISON
+  const toggleCompare = (product) => {
+    setCompareIds((currentIds) => {
+      const alreadySelected = currentIds.includes(product.id);
+
+      if (alreadySelected) {
+        return currentIds.filter((id) => id !== product.id);
+      }
+
+      if (currentIds.length >= 3) {
+        alert("You can compare up to 3 products at once.");
+        return currentIds;
+      }
+
+      return [...currentIds, product.id];
+    });
+  };
+
+  const compareProducts = storeProducts.filter((product) =>
+    compareIds.includes(product.id)
+  );
+
+  const clearComparison = () => {
+    setCompareIds([]);
+    setCompareOpen(false);
   };
 
   const updateDelivery = (event) => {
@@ -479,60 +828,84 @@ const applyCoupon = () => {
     setCheckoutStep("payment");
   };
 
-  const finishPayment = () => {
-    console.log("FINISH PAYMENT CALLED!");
+const finishPayment = async () => {
+  const token = localStorage.getItem("gamezone_token");
+
+  if (customer && !token) {
+    alert("Please log in again before placing your order.");
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      `${API}/orders`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token
+            ? { Authorization: `Bearer ${token}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          customer: delivery,
+          accountEmail: customer?.email || null,
+          items: cartItems.map((item) => ({
+            id: item.id,
+            quantity: item.quantity,
+          })),
+          couponCode: activeCoupon || null,
+          coinsUsed: validCoins,
+        }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Could not save order.");
+    }
+
+    const savedOrder = data.order;
+
     const order = {
-      orderNumber: `GZ-${Date.now().toString().slice(-8)}`,
-      status: "Pending",
+      orderNumber: savedOrder.order_number,
+      status: savedOrder.status,
       customer: { ...delivery },
       accountEmail: customer?.email || null,
       items: [...cartItems],
-      subtotal,
-      couponDiscount,
-      coinDiscount,
-      coinsUsed: validCoins,
-      shipping: shippingCost,
-      total,
-      coinsEarned,
+      subtotal: Number(savedOrder.subtotal),
+      couponDiscount: Number(savedOrder.coupon_discount),
+      coinDiscount: Number(savedOrder.coin_discount),
+      coinsUsed: Number(savedOrder.coins_used),
+      shipping: Number(savedOrder.shipping),
+      total: Number(savedOrder.total),
+      coinsEarned: Number(savedOrder.coins_earned),
+      paymentStatus: savedOrder.payment_status || "unpaid",
       date: new Date().toLocaleString(),
     };
-    
-setOrders((previousOrders) => {
-  console.log("PREVIOUS ORDERS:", previousOrders);
 
-  const updatedOrders = [...previousOrders, order];
+    setOrders((current) => [...current, order]);
 
-  console.log("NEW ORDERS:", updatedOrders);
+    setStoreProducts((current) =>
+      current.map((product) => {
+        const orderedItem = cartItems.find(
+          (item) => item.id === product.id
+        );
 
-  return updatedOrders;
-});
-
-    // Reduce product stock after successful checkout
-setStoreProducts((previousProducts) =>
-  previousProducts.map((product) => {
-    const orderedItem = order.items.find(
-      (item) =>
-        item.id === product.id ||
-        item.name === product.name
+        return orderedItem
+          ? {
+              ...product,
+              stock: Number(product.stock) - orderedItem.quantity,
+            }
+          : product;
+      })
     );
-
-    if (!orderedItem) return product;
-
-    return {
-      ...product,
-      stock: Math.max(
-        0,
-        Number(product.stock ?? 10) -
-          Number(orderedItem.quantity ?? 1)
-      ),
-    };
-  })
-);
 
     if (customer) {
       const updatedAccount = {
         ...customer,
-        coins: customer.coins - validCoins + coinsEarned,
+        coins: Number(data.coinsBalance),
         orders: [...(customer.orders || []), order],
       };
 
@@ -551,9 +924,58 @@ setStoreProducts((previousProducts) =>
     setActiveCoupon("");
     setCouponInput("");
     setCouponMessage("");
-    setCheckoutStep("success");
-  };
 
+    // Send the customer to the secure hosted card payment page.
+    if (paymentsEnabled) {
+      try {
+        const paymentResponse = await fetch(
+          `${API}/payments/checkout`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(token
+                ? { Authorization: `Bearer ${token}` }
+                : {}),
+            },
+            body: JSON.stringify({
+              orderNumber: order.orderNumber,
+            }),
+          }
+        );
+
+        const paymentData = await paymentResponse.json();
+
+        if (
+          paymentResponse.ok &&
+          paymentData.success &&
+          paymentData.url
+        ) {
+          localStorage.setItem(
+            "gamezone_pending_order",
+            JSON.stringify(order)
+          );
+
+          window.location.assign(paymentData.url);
+
+          return;
+        }
+
+        console.error(
+          "Payment session error:",
+          paymentData.message
+        );
+      } catch (error) {
+        console.error("Payment session error:", error);
+      }
+    }
+
+    setCheckoutStep("success");
+
+  } catch (error) {
+    alert(error.message);
+  }
+};
   const closeCheckout = () => {
     setCheckoutOpen(false);
     setCheckoutStep("details");
@@ -577,7 +999,7 @@ setStoreProducts((previousProducts) =>
   // ADMIN PAGE
   if (isAdminPage) {
     return (
-<AdminDashboard
+<AdminGate
   products={storeProducts}
   onProductsChange={setStoreProducts}
   orders={orders}
@@ -768,6 +1190,59 @@ onDiscountsChange={setDiscounts}
             </div>
           </section>
 
+          {/* FLASH SALES */}
+          {flashSales.length > 0 && (
+            <section className="mx-auto mt-10 max-w-7xl px-6">
+              <div className="relative overflow-hidden rounded-3xl border border-blue-500/30 bg-gradient-to-r from-[#0d1424] via-[#12101f] to-[#11111a] p-7 md:p-9">
+                <div className="absolute -left-10 -top-24 h-64 w-64 rounded-full bg-blue-600/20 blur-3xl" />
+
+                <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-center">
+                  <div>
+                    <div className="flex items-center gap-2 text-blue-400">
+                      <Timer size={22} />
+                      <span className="text-sm font-black tracking-widest">
+                        GAMEZONE FLASH SALE
+                      </span>
+                    </div>
+
+                    <h2 className="mt-3 text-2xl font-black md:text-3xl">
+                      Limited-time gaming deals
+                    </h2>
+
+                    <p className="mt-3 text-sm text-gray-400">
+                      Apply these coupon codes at checkout before they expire.
+                    </p>
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {flashSales.map((sale) => (
+                      <div
+                        key={sale.id}
+                        className="rounded-xl border border-blue-500/20 bg-blue-500/10 p-4"
+                      >
+                        <p className="font-black tracking-widest text-blue-300">
+                          {sale.code}
+                        </p>
+
+                        <p className="mt-1 text-sm font-bold text-white">
+                          {sale.type === "percentage"
+                            ? `${sale.value}% OFF`
+                            : `$${Number(sale.value).toFixed(2)} OFF`}
+                        </p>
+
+                        <p className="mt-1 text-xs text-gray-400">
+                          {sale.expiresAt
+                            ? `Ends ${sale.expiresAt}`
+                            : "No expiration date"}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* STORE */}
           <section id="store" className="mx-auto max-w-7xl px-6 py-20">
             <div className="mb-10">
@@ -875,18 +1350,32 @@ onDiscountsChange={setDiscounts}
                       </span>
                     </div>
 
-<button
-  onClick={() => handleAddToCart(product)}
-  disabled={Number(product.stock ?? 10) === 0}
-  className={`mt-5 w-full rounded-xl py-3 text-sm font-bold transition ${
-    Number(product.stock ?? 10) === 0
-      ? "cursor-not-allowed bg-gray-700 text-gray-400"
-      : "bg-purple-600 hover:bg-purple-500"
-  }`}
->
-  <ShoppingCart size={16} className="mr-2 inline" />
-  {Number(product.stock ?? 10) === 0 ? "Out of Stock" : "Add to Cart"}
-</button>
+<div className="mt-5 flex gap-2">
+  <button
+    onClick={() => handleAddToCart(product)}
+    disabled={Number(product.stock ?? 10) === 0}
+    className={`flex-1 rounded-xl py-3 text-sm font-bold transition ${
+      Number(product.stock ?? 10) === 0
+        ? "cursor-not-allowed bg-gray-700 text-gray-400"
+        : "bg-purple-600 hover:bg-purple-500"
+    }`}
+  >
+    <ShoppingCart size={16} className="mr-2 inline" />
+    {Number(product.stock ?? 10) === 0 ? "Out of Stock" : "Add to Cart"}
+  </button>
+
+  <button
+    onClick={() => toggleCompare(product)}
+    title="Add to comparison"
+    className={`rounded-xl px-4 py-3 text-sm font-bold transition ${
+      compareIds.includes(product.id)
+        ? "bg-blue-600 text-white hover:bg-blue-500"
+        : "border border-blue-500/30 text-blue-400 hover:bg-blue-500/10"
+    }`}
+  >
+    <Scale size={16} />
+  </button>
+</div>
                   </div>
                 </div>
               ))}
@@ -1079,7 +1568,7 @@ onDiscountsChange={setDiscounts}
                     </div>
                   </div>
                 </div>
-
+                <CustomerOrderHistory customer={customer} />
                 <button
                   onClick={logoutAccount}
                   className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/20 py-3 font-bold text-red-400 hover:bg-red-500/10"
@@ -1537,10 +2026,11 @@ onDiscountsChange={setDiscounts}
                     </div>
                   </div>
 
-                  <p className="text-sm font-bold">Payment Preview</p>
+                  <p className="text-sm font-bold">Payment</p>
                   <p className="mt-2 text-xs text-gray-500">
-                    This is not a scannable payment QR. A real payment
-                    provider must be integrated before accepting payments.
+                    {paymentsEnabled
+                      ? "You will be redirected to a secure, PCI-compliant card payment page. Your order is confirmed after the payment is verified."
+                      : "Card payments are not configured on this store yet. Your order will be saved and marked as unpaid until a payment provider is connected."}
                   </p>
 
                   <div className="mt-5 flex items-center justify-between rounded-lg bg-gray-100 p-3 text-sm">
@@ -1560,7 +2050,7 @@ onDiscountsChange={setDiscounts}
                   className="mt-7 flex w-full items-center justify-center gap-3 rounded-xl bg-green-600 py-4 font-black transition hover:bg-green-500"
                 >
                   <CheckCircle2 size={21} />
-                  PAY DONE
+                  {paymentsEnabled ? "PAY WITH CARD" : "CONFIRM ORDER"}
                 </button>
 
                 <button
@@ -1623,6 +2113,24 @@ onDiscountsChange={setDiscounts}
                     <span className="text-sm text-gray-400">Order Number</span>
                     <span className="font-bold text-purple-400">
                       {completedOrder.orderNumber}
+                    </span>
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between">
+                    <span className="text-sm text-gray-400">
+                      Payment status
+                    </span>
+
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${
+                        completedOrder.paymentStatus === "paid"
+                          ? "bg-green-500/10 text-green-400"
+                          : "bg-yellow-500/10 text-yellow-300"
+                      }`}
+                    >
+                      {completedOrder.paymentStatus === "paid"
+                        ? "Paid"
+                        : "Awaiting payment verification"}
                     </span>
                   </div>
 
@@ -1694,13 +2202,192 @@ onDiscountsChange={setDiscounts}
                   className="mt-8 flex w-full items-center justify-center gap-3 rounded-xl bg-purple-600 py-4 font-bold transition hover:bg-purple-500"
                 >
                   <Package size={20} />
-                  Continue Shopping
-                </button>
+Continue Shopping
+</button>
               </div>
             )}
           </div>
         </div>
       )}
+
+      {/* COMPARISON BAR */}
+      {compareIds.length > 0 && !compareOpen && (
+        <div className="fixed bottom-6 left-6 z-[90] flex max-w-[calc(100vw-3rem)] flex-wrap items-center gap-3 rounded-2xl border border-blue-500/30 bg-[#11111a]/95 p-4 shadow-2xl shadow-blue-900/30 backdrop-blur">
+          <span className="flex items-center gap-2 text-xs font-black tracking-widest text-blue-400">
+            <Scale size={16} />
+            COMPARE
+          </span>
+
+          {compareProducts.map((product) => (
+            <span
+              key={product.id}
+              className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-gray-200"
+            >
+              {product.name}
+
+              <button
+                onClick={() => toggleCompare(product)}
+                className="text-gray-500 hover:text-red-400"
+                aria-label={`Remove ${product.name} from comparison`}
+              >
+                <X size={13} />
+              </button>
+            </span>
+          ))}
+
+          <button
+            onClick={() => setCompareOpen(true)}
+            disabled={compareProducts.length < 2}
+            className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-blue-500 disabled:opacity-40"
+          >
+            Compare Now
+          </button>
+
+          <button
+            onClick={clearComparison}
+            className="rounded-xl border border-white/10 px-3 py-2 text-xs font-semibold text-gray-400 hover:bg-white/5"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {/* COMPARISON MODAL */}
+      {compareOpen && compareProducts.length > 0 && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center overflow-y-auto bg-black/80 p-4 backdrop-blur-sm">
+          <div className="my-8 w-full max-w-4xl rounded-3xl border border-white/10 bg-[#11111a] p-6 shadow-2xl sm:p-8">
+            <div className="mb-6 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-black tracking-widest text-blue-400">
+                  GAMEZONE COMPARISON
+                </p>
+
+                <h2 className="mt-2 text-2xl font-black">
+                  Compare Your Gaming Gear
+                </h2>
+              </div>
+
+              <button
+                onClick={() => setCompareOpen(false)}
+                className="rounded-xl bg-white/5 p-3 hover:bg-red-500"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="text-gray-400">
+                    <th className="p-3">Feature</th>
+
+                    {compareProducts.map((product) => (
+                      <th key={product.id} className="p-3">
+                        <img
+                          src={product.image}
+                          alt={product.name}
+                          className="mb-3 h-24 w-full rounded-xl object-cover"
+                        />
+
+                        <span className="block text-white">
+                          {product.name}
+                        </span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {[
+                    {
+                      label: "Category",
+                      value: (product) => product.category,
+                    },
+                    {
+                      label: "Price",
+                      value: (product) => formatMoney(product.price),
+                    },
+                    {
+                      label: "Old Price",
+                      value: (product) =>
+                        product.oldPrice
+                          ? formatMoney(product.oldPrice)
+                          : "N/A",
+                    },
+                    {
+                      label: "Rating",
+                      value: (product) =>
+                        `${product.rating} / 5`,
+                    },
+                    {
+                      label: "Stock",
+                      value: (product) =>
+                        Number(product.stock ?? 10) > 0
+                          ? `${product.stock ?? 10} units`
+                          : "Out of stock",
+                    },
+                    {
+                      label: "Tag",
+                      value: (product) => product.tag || "N/A",
+                    },
+                  ].map((row) => (
+                    <tr
+                      key={row.label}
+                      className="border-t border-white/10"
+                    >
+                      <td className="p-3 font-semibold text-gray-400">
+                        {row.label}
+                      </td>
+
+                      {compareProducts.map((product) => (
+                        <td
+                          key={product.id}
+                          className="p-3 text-gray-200"
+                        >
+                          {row.value(product)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+
+                  <tr className="border-t border-white/10">
+                    <td className="p-3" />
+
+                    {compareProducts.map((product) => (
+                      <td key={product.id} className="p-3">
+                        <button
+                          onClick={() => handleAddToCart(product)}
+                          disabled={
+                            Number(product.stock ?? 10) === 0
+                          }
+                          className="w-full rounded-xl bg-purple-600 py-2 text-xs font-bold hover:bg-purple-500 disabled:bg-gray-700 disabled:text-gray-400"
+                        >
+                          Add to Cart
+                        </button>
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <button
+              onClick={clearComparison}
+              className="mt-7 w-full rounded-xl border border-white/10 py-3 text-sm font-semibold text-gray-400 hover:bg-white/5"
+            >
+              <Trash2 size={15} className="mr-2 inline" />
+              Clear Comparison
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* WISHLIST */}
+      <WishlistWidget
+        products={storeProducts}
+        customer={customer}
+      />
+
     </div>
   );
 }
